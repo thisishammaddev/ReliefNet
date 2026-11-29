@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .simulation import Simulation
 from .llm_factory import llm_info
-from .agents_graph import run_coordination, build_hitl_graph, HAS_LG
+from .agents_graph import run_coordination, run_fast_coordination, build_hitl_graph, HAS_LG
 from . import db
 app=FastAPI(title="ReliefNet API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -14,6 +14,8 @@ class CreateReq(BaseModel):
     population:int=120; flood_intensity:float=0.35; resources_scale:float=1.0; mode:str="reliefnet"; seed:int=42
 class CompareReq(BaseModel):
     ticks:int=15; population:int=120; flood_intensity:float=0.35; seed:int=42
+class StepsReq(BaseModel):
+    ticks:int=5
 @app.get("/health")
 def health(): return {"status":"ok","llm":llm_info(),"langgraph":HAS_LG}
 @app.post("/simulations")
@@ -32,12 +34,33 @@ def get_sim(sid):
 def start(sid:str): s=get_sim(sid); s.status="running"; return s.state()
 @app.post("/simulations/{sid}/pause")
 def pause(sid:str): s=get_sim(sid); s.status="paused"; return s.state()
+def _coordinate(s):
+    """Hybrid coordination: full LangGraph LLM coordination ONLY on coordination
+    ticks (every 5th tick, fairness drop below 0.85, or after a HITL conflict);
+    every other tick takes the fast rule path with NO LLM network calls and
+    reuses the persisted strategy. Results are recorded in the sim's log/state."""
+    if s.mode!="reliefnet" or s.pending_decision: return
+    due,reason=s.coordination_due()
+    try:
+        if due: result=run_coordination(s.tick, s.metrics())
+        else: result=run_fast_coordination(s.tick, s.metrics(), s.last_strategy, s.next_coordination_tick())
+        s.apply_coordination(result, llm=due, reason=reason)
+    except Exception: pass
+def _step_and_coordinate(s):
+    s.step(); _coordinate(s)
+    return s.state()
 @app.post("/simulations/{sid}/step")
 def step(sid:str):
-    s=get_sim(sid); st=s.step()
-    try:
-        if not s.pending_decision: run_coordination(s.tick, s.metrics())
-    except Exception: pass
+    return _step_and_coordinate(get_sim(sid))
+@app.post("/simulations/{sid}/steps")
+def steps(sid:str, req:StepsReq):
+    """Batch step: advance up to N ticks (capped at 20) in ONE request and return
+    the final state. Stops early if a tick pauses for a human (HITL) decision."""
+    s=get_sim(sid); n=max(1,min(req.ticks,20)); st=s.state()
+    for _ in range(n):
+        if s.pending_decision: break
+        st=_step_and_coordinate(s)
+        if s.pending_decision: break
     return st
 @app.post("/simulations/{sid}/reset")
 def reset(sid:str): s=get_sim(sid); s.reset(); return s.state()

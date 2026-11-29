@@ -1,34 +1,90 @@
-
 import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+
+# Hard cap on any single real-LLM call. A slow/hanging free provider must never
+# stall a simulation tick: on timeout we fall back to the rule-based message.
+LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "20"))
+_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="llm-call")
+_events = []  # human-readable LLM fallback events, drained by the coordination layer
+
+
+def _record_event(msg):
+    _events.append(msg)
+
+
+def pop_llm_events():
+    """Return (and clear) LLM timeout/error fallback events since the last call."""
+    ev = list(_events)
+    _events.clear()
+    return ev
+
+
 class MockLLM:
-    name="mock-rule-based"
+    name = "mock-rule-based"
+
     def invoke(self, prompt):
-        p=str(prompt).lower()
-        if "rescue" in p: msg="MockLLM: prioritise highest severity, nearest victims first."
-        elif "supply" in p: msg="MockLLM: allocate scarce supplies by severity, reserve 10% emergency stock."
-        elif "hospital" in p: msg="MockLLM: assign critical victims to nearest hospital with free beds."
-        elif "fair" in p or "monitor" in p: msg="MockLLM: rebalance aid toward the most underserved zone."
-        else: msg="MockLLM: coordinate rescue, supply and hospital agents for this tick."
-        class R: pass
-        r=R(); r.content=msg; return r
+        p = str(prompt).lower()
+        if "rescue" in p:
+            msg = "MockLLM: prioritise highest severity, nearest victims first."
+        elif "supply" in p:
+            msg = "MockLLM: allocate scarce supplies by severity, reserve 10% emergency stock."
+        elif "hospital" in p:
+            msg = "MockLLM: assign critical victims to nearest hospital with free beds."
+        elif "fair" in p or "monitor" in p:
+            msg = "MockLLM: rebalance aid toward the most underserved zone."
+        else:
+            msg = "MockLLM: coordinate rescue, supply and hospital agents for this tick."
+        class R:
+            pass
+        r = R()
+        r.content = msg
+        return r
+
+
 def get_llm():
     """Gemini -> OpenRouter -> Mock. Never requires a key."""
     if os.getenv("GOOGLE_API_KEY"):
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
-            return ChatGoogleGenerativeAI(model=os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite"), google_api_key=os.getenv("GOOGLE_API_KEY"), temperature=0.2)
-        except Exception: pass
+            return ChatGoogleGenerativeAI(model=os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"), google_api_key=os.getenv("GOOGLE_API_KEY"), temperature=0.2)
+        except Exception:
+            pass
     if os.getenv("OPENROUTER_API_KEY"):
         try:
             from langchain_openai import ChatOpenAI
-            return ChatOpenAI(model=os.getenv("OPENROUTER_MODEL","openrouter/free"), api_key=os.getenv("OPENROUTER_API_KEY"), base_url="https://openrouter.ai/api/v1", temperature=0.2)
-        except Exception: pass
+            return ChatOpenAI(model=os.getenv("OPENROUTER_MODEL", "openrouter/free"), api_key=os.getenv("OPENROUTER_API_KEY"), base_url="https://openrouter.ai/api/v1", temperature=0.2)
+        except Exception:
+            pass
     return MockLLM()
+
+
 def llm_info():
-    if os.getenv("GOOGLE_API_KEY"): return {"provider":"google-gemini","model":os.getenv("GEMINI_MODEL","gemini-3.1-flash-lite"),"free":True}
-    if os.getenv("OPENROUTER_API_KEY"): return {"provider":"openrouter","model":os.getenv("OPENROUTER_MODEL","openrouter/free"),"free":True}
-    return {"provider":"mock-rule-based","model":"deterministic-offline","free":True}
-def llm_text(prompt):
+    if os.getenv("GOOGLE_API_KEY"):
+        return {"provider": "google-gemini", "model": os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite"), "free": True}
+    if os.getenv("OPENROUTER_API_KEY"):
+        return {"provider": "openrouter", "model": os.getenv("OPENROUTER_MODEL", "openrouter/free"), "free": True}
+    return {"provider": "mock-rule-based", "model": "deterministic-offline", "free": True}
+
+
+def llm_text(prompt, timeout=None):
+    """One LLM call with a hard timeout and graceful rule-based fallback.
+
+    Mock/offline mode answers instantly. Real providers run in a worker thread;
+    if they exceed `timeout` seconds (default LLM_TIMEOUT_SECONDS, 20s) or raise,
+    the deterministic MockLLM message for the same prompt is returned instead and
+    a fallback event is recorded (see pop_llm_events) so the UI log can show it.
+    """
+    llm = get_llm()
+    if isinstance(llm, MockLLM):
+        return llm.invoke(prompt).content
+    timeout = LLM_TIMEOUT_SECONDS if timeout is None else timeout
+    fut = _executor.submit(llm.invoke, prompt)
     try:
-        r=get_llm().invoke(prompt); return getattr(r,"content",str(r))
-    except Exception: return MockLLM().invoke(prompt).content
+        r = fut.result(timeout=timeout)
+        return getattr(r, "content", str(r))
+    except FuturesTimeoutError:
+        _record_event(f"LLM timeout after {timeout:.0f}s on '{str(prompt)[:50]}' — fell back to rule-based message for this role")
+        return MockLLM().invoke(prompt).content
+    except Exception as e:
+        _record_event(f"LLM error ({type(e).__name__}) on '{str(prompt)[:50]}' — fell back to rule-based message for this role")
+        return MockLLM().invoke(prompt).content

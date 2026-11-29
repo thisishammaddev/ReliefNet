@@ -21,10 +21,16 @@ class Simulation:
     hospitals:list=field(default_factory=list); depots:list=field(default_factory=list); teams:list=field(default_factory=list)
     history:list=field(default_factory=list); log:list=field(default_factory=list); pending_decision:dict|None=None
     rescued_total:int=0; response_times:list=field(default_factory=list); lessons:list=field(default_factory=list)
+    # Performance design: LLM coordination is expensive, so it runs only on
+    # coordination ticks (see coordination_due). Its strategy persists here and
+    # is reused by the fast rule path on every other tick.
+    last_strategy:list=field(default_factory=list); last_coordination_tick:int=0
+    ticks_since_coordination:int=0; force_coordination:bool=False
     def __post_init__(self):
         self.rng=random.Random(self.seed); self.reset()
     def reset(self):
         self.tick=0; self.status="idle"; self.history=[]; self.log=[]; self.pending_decision=None; self.rescued_total=0; self.response_times=[]; self.lessons=[]
+        self.last_strategy=[]; self.last_coordination_tick=0; self.ticks_since_coordination=0; self.force_coordination=False
         self.flood=[0.05]*len(ZONES)
         self.victims=[]
         for i in range(self.population):
@@ -67,6 +73,7 @@ class Simulation:
         med=sum(d["medicine"] for d in self.depots); crit_zones={v.zone for v in waiting if v.severity>=5}
         if self.mode=="reliefnet" and self.tick>=3 and len(crit_zones)>=2 and med<15 and not getattr(self,"_hitl_done",False):
             self._hitl_done=True
+            self.force_coordination=True  # HITL conflict -> full LLM coordination after the human decision
             self.pending_decision={"id":"dec-1","type":"scarce_medicine","message":"Medicine is scarce and critical victims exist in multiple zones. Approve prioritising highest-severity zone? Reject = distribute fairly across zones.","options":["approve_severity_first","reject_fair_distribution"]}
             self.status="paused_decision"; self._log("coordinator","HITL: paused for scarce medicine decision"); return self.state()
         # ordering strategy
@@ -93,8 +100,38 @@ class Simulation:
     def approve(self,approve_bool:bool):
         if not self.pending_decision: return self.state()
         self._log("human",("Approved severity-first allocation" if approve_bool else "Rejected: fair distribution chosen"))
-        self.pending_decision=None; self.status="running"; return self.state()
+        self.pending_decision=None; self.status="running"; self.force_coordination=True; return self.state()
+    # --- Coordination scheduling (performance design) ---
+    def next_coordination_tick(self):
+        return ((self.tick//5)+1)*5
+    def coordination_due(self):
+        """(due, reason): full LLM coordination runs ONLY on coordination ticks —
+        every 5th tick, when fairness (Jain) drops below 0.85, or after a HITL
+        scarce-resource conflict. Every other tick uses the fast rule path."""
+        if self.mode!="reliefnet": return (False,"baseline-mode")
+        if self.force_coordination: return (True,"hitl-conflict")
+        if self.tick>0 and self.tick%5==0: return (True,"scheduled-every-5")
+        if self.history:
+            cur=self.history[-1].get("fairness_jain",1)
+            prev=self.history[-2].get("fairness_jain",1) if len(self.history)>=2 else 1.0
+            if prev>=0.85 and cur<0.85: return (True,"fairness-drop")
+        return (False,"fast-tick")
+    def apply_coordination(self,result,llm:bool,reason:str=""):
+        """Record a coordination result in the activity log and persist the
+        LLM strategy so fast ticks can reuse it."""
+        for a in result.get("actions",[]):
+            agent,_,msg=str(a).partition(": ")
+            self._log(agent or "coordinator", msg or str(a))
+        for e in result.get("events",[]): self._log("llm",e)
+        for l in result.get("lessons",[]):
+            if l not in self.lessons: self.lessons.append(l)
+        if llm:
+            self.last_strategy=list(result.get("actions",[])); self.last_coordination_tick=self.tick
+            self.ticks_since_coordination=0; self.force_coordination=False
+        else:
+            self.ticks_since_coordination+=1
     def state(self):
         return {"tick":self.tick,"status":self.status,"mode":self.mode,"centre":{"lat":24.8608,"lng":67.0011},"zones":self.zone_stats(),
         "victims":[{"id":v.id,"zone":v.zone,"lat":v.lat,"lng":v.lng,"severity":v.severity,"status":v.status} for v in self.victims],
-        "hospitals":self.hospitals,"depots":self.depots,"teams":self.teams,"metrics":self.metrics(),"history":self.history,"log":self.log[-100:],"pending_decision":self.pending_decision,"lessons":self.lessons[-10:]}
+        "hospitals":self.hospitals,"depots":self.depots,"teams":self.teams,"metrics":self.metrics(),"history":self.history,"log":self.log[-100:],"pending_decision":self.pending_decision,"lessons":self.lessons[-10:],
+        "coordination":{"last_strategy":self.last_strategy,"last_coordination_tick":self.last_coordination_tick,"ticks_since_coordination":self.ticks_since_coordination,"next_coordination_tick":self.next_coordination_tick()}}
