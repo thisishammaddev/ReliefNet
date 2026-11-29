@@ -6,11 +6,11 @@ const WS_API=API.replace(/^http/,'ws')
 export default function App(){
  const [sid,setSid]=useState(''); const [state,setState]=useState<any>(null); const [running,setRunning]=useState(false)
  const [pop,setPop]=useState(120); const [flood,setFlood]=useState(0.35); const [mode,setMode]=useState('reliefnet'); const [speed,setSpeed]=useState(1)
- const [compare,setCompare]=useState<any>(null); const timer=useRef<any>(null)
+ const [compare,setCompare]=useState<any>(null); const timer=useRef<any>(null); const inFlight=useRef(false)
  const create=async()=>{ const r=await fetch(`${API}/simulations`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({population:pop,flood_intensity:flood,mode})}); const j=await r.json(); setSid(j.id); setState(j)}
  useEffect(()=>{create()},[])
  useEffect(()=>{ if(!sid) return; const ws=new WebSocket(`${WS_API}/ws/${sid}`); ws.onmessage=e=>{try{setState(JSON.parse(e.data))}catch{}}; return ()=>ws.close()},[sid])
- useEffect(()=>{ if(running&&sid){ timer.current=setInterval(async()=>{ const r=await fetch(`${API}/simulations/${sid}/step`,{method:'POST'}); setState(await r.json()) },1200/speed)} else clearInterval(timer.current); return ()=>clearInterval(timer.current)},[running,sid,speed])
+ useEffect(()=>{ if(running&&sid){ timer.current=setInterval(async()=>{ if(inFlight.current) return; inFlight.current=true; try{ const r=await fetch(`${API}/simulations/${sid}/steps`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticks:3})}); const j=await r.json(); setState(j); if(j.pending_decision) setRunning(false) }catch{} finally{ inFlight.current=false } },1500/speed)} else clearInterval(timer.current); return ()=>clearInterval(timer.current)},[running,sid,speed])
  const act=async(a:string)=>{ if(!sid)return; const r=await fetch(`${API}/simulations/${sid}/${a}`,{method:'POST'}); setState(await r.json())}
  const doCompare=async()=>{ const r=await fetch(`${API}/compare`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticks:15,population:pop,flood_intensity:flood})}); setCompare(await r.json())}
  const m=state?.metrics; const hist=state?.history||[]
