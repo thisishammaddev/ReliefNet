@@ -1,0 +1,14 @@
+services:
+  backend:
+    build: ./backend
+    ports: ["8000:8000"]
+    environment: ["DATABASE_URL=sqlite:///./reliefnet.db"]
+  frontend:
+    build: ./frontend
+    ports: ["5173:5173"]
+    depends_on: [backend]
+  db:
+    image: postgres:16
+    profiles: ["postgres"]
+    environment: ["POSTGRES_PASSWORD=postgres","POSTGRES_DB=reliefnet"]
+    ports: ["5432:5432"]

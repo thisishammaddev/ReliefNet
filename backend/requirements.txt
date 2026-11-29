@@ -1,0 +1,17 @@
+
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+sqlalchemy>=2.0
+langgraph>=0.2
+langgraph-checkpoint-sqlite
+langchain-core>=0.3
+langchain-google-genai>=2.0
+langchain-openai>=0.2
+python-dotenv
+networkx
+numpy
+pandas
+mesa>=3.0
+pytest
+httpx
