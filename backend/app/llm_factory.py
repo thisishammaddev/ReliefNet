@@ -66,6 +66,25 @@ def llm_info():
     return {"provider": "mock-rule-based", "model": "deterministic-offline", "free": True}
 
 
+def _clean_text(content, limit=300):
+    """Normalise provider output to one short plain-text line.
+
+    Gemini 3.x returns a list of content blocks ([{'type':'text','text':...}]);
+    extract the text, collapse whitespace, and cap the length so agent log
+    entries stay readable in the dashboard and state stays small.
+    """
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "text":
+                parts.append(str(b.get("text", "")))
+            elif isinstance(b, str):
+                parts.append(b)
+        content = " ".join(parts)
+    text = " ".join(str(content).split())
+    return text[:limit].rstrip() + ("…" if len(text) > limit else "")
+
+
 def llm_text(prompt, timeout=None):
     """One LLM call with a hard timeout and graceful rule-based fallback.
 
@@ -78,10 +97,12 @@ def llm_text(prompt, timeout=None):
     if isinstance(llm, MockLLM):
         return llm.invoke(prompt).content
     timeout = LLM_TIMEOUT_SECONDS if timeout is None else timeout
+    prompt = (str(prompt) + "\n\nReply in ONE short sentence (max 35 words), specific and practical. "
+              "No lists, no headings, no essay, no follow-up questions.")
     fut = _executor.submit(llm.invoke, prompt)
     try:
         r = fut.result(timeout=timeout)
-        return getattr(r, "content", str(r))
+        return _clean_text(getattr(r, "content", str(r)))
     except FuturesTimeoutError:
         _record_event(f"LLM timeout after {timeout:.0f}s on '{str(prompt)[:50]}' — fell back to rule-based message for this role")
         return MockLLM().invoke(prompt).content
