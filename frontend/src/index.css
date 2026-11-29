@@ -1,2 +1,26 @@
 @import "tailwindcss";
 body{margin:0;font-family:system-ui,sans-serif}
+
+/* Smooth flood-zone changes on the Leaflet map (radius snaps, opacity eases) */
+.leaflet-interactive{transition:fill-opacity .8s ease,stroke-opacity .8s ease}
+
+/* Critical victim: red pulsing marker (Leaflet divIcon) */
+.pulse-dot{width:14px;height:14px;border-radius:9999px;background:#dc2626;border:2px solid #fff;box-shadow:0 0 0 0 rgba(220,38,38,.55);animation:pulse-ring 1.4s ease-out infinite}
+@keyframes pulse-ring{0%{box-shadow:0 0 0 0 rgba(220,38,38,.55)}70%{box-shadow:0 0 0 13px rgba(220,38,38,0)}100%{box-shadow:0 0 0 0 rgba(220,38,38,0)}}
+
+/* Hospital / depot map badges (Leaflet divIcon) */
+.map-badge{display:flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:8px;color:#fff;font-size:15px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.hospital-badge{background:#059669}
+.depot-badge{background:#7c3aed}
+
+/* KPI value change animation */
+@keyframes kpi-pop{0%{transform:scale(1.28)}100%{transform:scale(1)}}
+.kpi-pop{animation:kpi-pop .45s ease}
+
+/* Toast entrance */
+@keyframes toast-in{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+.toast-in{animation:toast-in .25s ease}
+
+/* Pending human decision panel: unmissable pulsing outline */
+@keyframes decision-pulse{0%{box-shadow:0 0 0 0 rgba(245,158,11,.45)}70%{box-shadow:0 0 0 12px rgba(245,158,11,0)}100%{box-shadow:0 0 0 0 rgba(245,158,11,0)}}
+.decision-pulse{animation:decision-pulse 1.6s ease-out infinite}
