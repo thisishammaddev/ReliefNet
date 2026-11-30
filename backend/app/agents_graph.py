@@ -8,13 +8,14 @@ try:
 except Exception:
     HAS_LG = False
 
-# The four LLM-advised roles, in coordinator order. Prompts double as the
-# MockLLM routing keys, so offline/rule messages stay role-appropriate.
+# The four LLM-advised roles, in coordinator order. Prompts are written as
+# plain everyday tasks and double as the MockLLM routing keys (each contains
+# its role keyword), so offline/rule messages stay role-appropriate.
 ROLE_PROMPTS = [
-    ("coordinator", "Coordinate rescue supply hospital agents"),
-    ("rescue", "Rescue prioritise victims"),
-    ("supply", "Supply allocate food water medicine"),
-    ("hospital", "Hospital assign beds"),
+    ("coordinator", "You are the coordinator, the team leader for flood rescue. Some zones have many people waiting, and some people are very sick. In one super simple sentence, say your plan: which zones get help first, and why."),
+    ("rescue", "You are on the rescue team. In one super simple sentence, say who you rescue first and where they are."),
+    ("supply", "You are on the supply team. You hand out food, water and medicine. In one super simple sentence, say who gets supplies first and what you keep saved for later."),
+    ("hospital", "You are on the hospital team. In one super simple sentence, say who gets a hospital bed first and which hospital they go to."),
 ]
 
 
@@ -59,7 +60,11 @@ def build_coordination_graph():
         return {"unfair": unfair, "cycles": s.get("cycles", 0) + (1 if unfair else 0)}
 
     def reflect(s):
-        return {"lessons": list(s.get("lessons", [])) + [f"Reflection tick {s.get('tick')}: fairness monitored, replanned={s.get('unfair')}"]}
+        if s.get("unfair"):
+            lesson = f"Tick {s.get('tick')} check: help was not shared fairly enough, so the team talked again and made a fairer plan."
+        else:
+            lesson = f"Tick {s.get('tick')} check: help was shared fairly, so the team kept the same plan."
+        return {"lessons": list(s.get("lessons", [])) + [lesson]}
     g.add_node("monitor", monitor)
     g.add_node("reflect", reflect)
     g.set_entry_point("coordinator")
@@ -90,21 +95,34 @@ def run_coordination(tick, metrics):
     return out
 
 
+def _plain_strategy(action):
+    """Strip the leading 'role: ' label from a stored coordination action so
+    the reused plan reads as one plain sentence in the activity feed."""
+    head, sep, tail = str(action).partition(": ")
+    if sep and head.strip().lower() in {r for r, _ in ROLE_PROMPTS}:
+        return tail
+    return str(action)
+
+
 def run_fast_coordination(tick, metrics, last_strategy=None, next_coordination_tick=None):
     """Fast rule-based coordination for non-coordination ticks. NO LLM calls.
 
     Reuses the deterministic MockLLM rule messages and the strategy persisted
     from the last LLM coordination tick, so the agent activity log still shows
-    every role acting — clearly labelled as the fast rule path.
+    every role acting — clearly labelled as the fast rule path. The suffix
+    keeps the exact "(fast rule path" wording the dashboard uses to detect
+    and grey out these entries.
     """
     mock = MockLLM()
     nxt = next_coordination_tick if next_coordination_tick is not None else tick + 1
-    suffix = f"(fast rule path — LLM coordination on tick {nxt})"
+    suffix = f"(fast rule path — quick step using the last plan; LLM coordination on tick {nxt})"
     actions = []
     for role, prompt in ROLE_PROMPTS:
         msg = mock.invoke(prompt).content
         if role == "coordinator" and last_strategy:
-            msg = f"{msg} Reusing strategy from last LLM coordination: {last_strategy[0] if last_strategy else ''}"
+            plan = _plain_strategy(last_strategy[0])
+            if plan:
+                msg = f"{msg} Using the same plan as the last team talk: {plan}"
         actions.append(f"{role}: {msg} {suffix}")
     return {"actions": actions, "lessons": [], "events": [], "advices": {}}
 
@@ -119,7 +137,7 @@ if HAS_LG:
         decision: str; approved: bool
 
     def _hitl_node(s):
-        ans = interrupt({"question": "Approve scarce medicine to highest-severity zone?", "options": ["approve", "reject"]})
+        ans = interrupt({"question": "Medicine is almost finished. Give it first to the zone with the most very sick people?", "options": ["approve", "reject"]})
         return {"approved": str(ans).lower() in ("approve", "true", "yes"), "decision": str(ans)}
 
     def build_hitl_graph(checkpointer=None):

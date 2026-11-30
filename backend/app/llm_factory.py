@@ -23,17 +23,22 @@ class MockLLM:
     name = "mock-rule-based"
 
     def invoke(self, prompt):
+        # Routing order matters: the coordinator prompt mentions the other
+        # teams, so it is matched first. All messages are written in super
+        # simple everyday English so anyone can understand the activity feed.
         p = str(prompt).lower()
-        if "rescue" in p:
-            msg = "MockLLM: prioritise highest severity, nearest victims first."
+        if "coordinat" in p:
+            msg = "I am sending rescue teams first to the places with the most very sick people."
+        elif "rescue" in p:
+            msg = "I rescue the most sick people first, then the people closest to us."
         elif "supply" in p:
-            msg = "MockLLM: allocate scarce supplies by severity, reserve 10% emergency stock."
+            msg = "I give food, water and medicine first to the people who need them most, and I keep a little saved for emergencies."
         elif "hospital" in p:
-            msg = "MockLLM: assign critical victims to nearest hospital with free beds."
+            msg = "I give hospital beds to the most sick people, at the nearest hospital with free beds."
         elif "fair" in p or "monitor" in p:
-            msg = "MockLLM: rebalance aid toward the most underserved zone."
+            msg = "I check that every place gets its fair share of help, and I ask the team to fix the plan if one place is left behind."
         else:
-            msg = "MockLLM: coordinate rescue, supply and hospital agents for this tick."
+            msg = "I help the rescue, supply and hospital teams work together on this step."
         class R:
             pass
         r = R()
@@ -97,15 +102,21 @@ def llm_text(prompt, timeout=None):
     if isinstance(llm, MockLLM):
         return llm.invoke(prompt).content
     timeout = LLM_TIMEOUT_SECONDS if timeout is None else timeout
-    prompt = (str(prompt) + "\n\nReply in ONE short sentence (max 35 words), specific and practical. "
+    prompt = (str(prompt) + "\n\nIMPORTANT — how to reply: Use SUPER SIMPLE everyday English, like "
+              "talking to a 12-year-old. Reply in ONE short sentence, max 20 words. "
+              "Never use hard or technical words like: acuity, prioritize, allocate, utilize, "
+              "distribute, resource, optimal, essential, requirements, immediate, facility, inventory. "
+              "Use simple words instead: 'very sick' not 'high acuity', 'give first' not 'prioritize', "
+              "'use' not 'utilize'. Say WHAT you did and WHERE, with numbers if you know them. "
+              "Good example: 'I gave hospital beds to the most sick people first, so they get care fast.' "
               "No lists, no headings, no essay, no follow-up questions.")
     fut = _executor.submit(llm.invoke, prompt)
     try:
         r = fut.result(timeout=timeout)
         return _clean_text(getattr(r, "content", str(r)))
     except FuturesTimeoutError:
-        _record_event(f"LLM timeout after {timeout:.0f}s on '{str(prompt)[:50]}' — fell back to rule-based message for this role")
+        _record_event(f"The AI brain was too slow (timeout after {timeout:.0f} seconds), so the simple rules were used for this job instead.")
         return MockLLM().invoke(prompt).content
     except Exception as e:
-        _record_event(f"LLM error ({type(e).__name__}) on '{str(prompt)[:50]}' — fell back to rule-based message for this role")
+        _record_event(f"The AI brain had a problem ({type(e).__name__}), so the simple rules were used for this job instead.")
         return MockLLM().invoke(prompt).content

@@ -78,7 +78,8 @@ def test_llm_text_timeout_falls_back_to_rules(monkeypatch):
     monkeypatch.setattr(llm_factory, "get_llm", lambda: SlowLLM())
     llm_factory.pop_llm_events()
     out = llm_factory.llm_text("Rescue prioritise victims", timeout=0.2)
-    assert "MockLLM" in out
+    # Falls back to the plain-English rule message for the rescue role.
+    assert "most sick people first" in out
     assert any("timeout" in e for e in llm_factory.pop_llm_events())
 
 

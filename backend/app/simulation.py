@@ -2,6 +2,13 @@
 import random, math
 from dataclasses import dataclass, field
 from .metrics import jain_fairness, gini
+
+def fairness_word(f: float) -> str:
+    """Fairness score (0 to 1) in plain words anyone can understand."""
+    if f >= 0.9: return "very fair"
+    if f >= 0.75: return "fair"
+    if f >= 0.6: return "a bit unfair"
+    return "not fair — needs fixing"
 ZONES=[
  {"name":"Saddar (Riverine)","lat":24.8608,"lng":67.0011,"river_distance":0.5},
  {"name":"Lyari","lat":24.87,"lng":66.99,"river_distance":1.0},
@@ -41,7 +48,7 @@ class Simulation:
         base=int(100*self.resources_scale)
         self.depots=[{"name":"Central Depot","lat":24.88,"lng":67.02,"food":base,"water":base,"medicine":max(10,base//3)},{"name":"East Depot","lat":24.90,"lng":67.12,"food":base//2,"water":base//2,"medicine":max(5,base//6)}]
         self.teams=[{"id":i,"zone":i%len(ZONES),"busy_until":0,"rescues":0} for i in range(6)]
-        self._log("system",f"Simulation created: {self.population} people, mode={self.mode}")
+        self._log("system",f"New simulation started: {self.population} people are waiting in the flood zones. Mode: {self.mode}.")
     def _log(self,agent,msg): self.log.append({"tick":self.tick,"agent":agent,"message":msg})
     def zone_stats(self):
         out=[]
@@ -74,8 +81,8 @@ class Simulation:
         if self.mode=="reliefnet" and self.tick>=3 and len(crit_zones)>=2 and med<15 and not getattr(self,"_hitl_done",False):
             self._hitl_done=True
             self.force_coordination=True  # HITL conflict -> full LLM coordination after the human decision
-            self.pending_decision={"id":"dec-1","type":"scarce_medicine","message":"Medicine is scarce and critical victims exist in multiple zones. Approve prioritising highest-severity zone? Reject = distribute fairly across zones.","options":["approve_severity_first","reject_fair_distribution"]}
-            self.status="paused_decision"; self._log("coordinator","HITL: paused for scarce medicine decision"); return self.state()
+            self.pending_decision={"id":"dec-1","type":"scarce_medicine","message":"There is very little medicine left, and very sick people are waiting in more than one zone. Approve = give the medicine first to the zone with the most very sick people. Reject = share the medicine fairly between all the zones.","options":["approve_severity_first","reject_fair_distribution"]}
+            self.status="paused_decision"; self._log("coordinator","Stopped and waiting: medicine is almost finished, so a human must choose where it goes first."); return self.state()
         # ordering strategy
         if self.mode=="baseline": ordered=sorted(waiting,key=lambda v:v.id)
         else: ordered=sorted(waiting,key=lambda v:(-v.severity, v.wait_ticks*-0.1 if False else 0, -v.wait_ticks))
@@ -94,12 +101,14 @@ class Simulation:
                 hs=[h for h in self.hospitals if h["occupied"]<h["capacity"]]
                 if hs: hs[0]["occupied"]+=1; v.status="hospitalized"
         m=self.metrics(); self.history.append(m)
-        lesson=f"Tick {self.tick}: rescued={m['rescued']}, fairness={m['fairness_jain']}, critical waiting={m['critical_waiting']}"
+        lesson=(f"Tick {self.tick} done. {m['rescued']} people rescued so far. "
+                f"Fairness is {m['fairness_jain']:.2f} out of 1 ({fairness_word(m['fairness_jain'])}). "
+                f"{m['critical_waiting']} very sick people are still waiting for help.")
         self.lessons.append(lesson); self._log("monitor",lesson)
         return self.state()
     def approve(self,approve_bool:bool):
         if not self.pending_decision: return self.state()
-        self._log("human",("Approved severity-first allocation" if approve_bool else "Rejected: fair distribution chosen"))
+        self._log("human",("You approved: the medicine goes first to the zone with the most very sick people." if approve_bool else "You said no: the medicine will be shared fairly between all zones."))
         self.pending_decision=None; self.status="running"; self.force_coordination=True; return self.state()
     # --- Coordination scheduling (performance design) ---
     def next_coordination_tick(self):
