@@ -24,6 +24,18 @@ const AGENT_BADGE: Record<string, string> = {
   llm: 'bg-amber-100 text-amber-800',
 }
 
+// Friendly names shown in the activity feed, so anyone can tell who is talking.
+const AGENT_LABEL: Record<string, string> = {
+  coordinator: 'Coordinator (team leader)',
+  rescue: 'Rescue team',
+  supply: 'Supply team',
+  hospital: 'Hospital team',
+  monitor: 'Checker',
+  human: 'You (human)',
+  system: 'System',
+  llm: 'AI brain',
+}
+
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; text: string }
 
 function Spinner() {
@@ -342,19 +354,20 @@ export default function App() {
       <div className="grid md:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl shadow p-4"><h3 className="font-bold mb-2">Rescued & Fairness over time</h3><ResponsiveContainer width="100%" height={230}><LineChart data={hist}><XAxis dataKey="tick" /><YAxis /><Tooltip /><Legend /><Line type="monotone" dataKey="rescued" stroke="#16a34a" strokeWidth={2} dot={false} isAnimationActive={false} /><Line type="monotone" dataKey="fairness_jain" stroke="#2563eb" strokeWidth={2} dot={false} isAnimationActive={false} /></LineChart></ResponsiveContainer></div>
         <div className="bg-white rounded-xl shadow p-4">
-          <h3 className="font-bold mb-2">Agent activity (live) <span className="text-xs font-normal text-slate-500">— newest first • purple LLM badge = real LLM coordination • muted = fast rule tick</span></h3>
-          <div ref={feedRef} className="h-[230px] overflow-auto text-sm space-y-1.5 pr-1">
+          <h3 className="font-bold mb-2">Agent activity (live) <span className="text-xs font-normal text-slate-500">— newest first • purple LLM = agents really talked to the AI • grey RULES = quick step using the last plan</span></h3>
+          <div ref={feedRef} className="h-[230px] overflow-auto text-sm space-y-2 pr-1">
             {[...(state?.log || [])].reverse().map((l: any, i: number) => {
               const isFast = String(l.message).includes('fast rule path')
               const isFallback = l.agent === 'llm' || /fell back|timeout|fallback/i.test(String(l.message))
               const isLLM = !isFast && !isFallback && ['coordinator', 'rescue', 'supply', 'hospital'].includes(l.agent)
-              return <div key={`${l.tick}-${i}`} className={`rounded-lg px-2.5 py-1.5 ${isFallback ? 'bg-amber-50 border border-amber-200' : isLLM ? 'bg-purple-50 border border-purple-200' : isFast ? 'opacity-55' : 'bg-slate-50'}`}>
+              const isMonitor = l.agent === 'monitor' && !isFast && !isFallback
+              return <div key={`${l.tick}-${i}`} className={`rounded-lg px-3 py-2 ${isFallback ? 'bg-amber-50 border border-amber-200' : isLLM ? 'bg-purple-50 border border-purple-200' : isFast ? 'opacity-55' : isMonitor ? 'bg-indigo-50/70 border border-indigo-100 border-l-4 border-l-indigo-400' : 'bg-slate-50'}`}>
                 <span className="text-slate-400 text-xs mr-1.5">tick {l.tick}</span>
-                <span className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold mr-1.5 ${AGENT_BADGE[l.agent] || 'bg-slate-200 text-slate-700'}`}>{l.agent}</span>
+                <span className={`inline-block rounded px-1.5 py-0.5 text-[11px] font-bold mr-1.5 ${AGENT_BADGE[l.agent] || 'bg-slate-200 text-slate-700'}`}>{AGENT_LABEL[l.agent] || l.agent}</span>
                 {isLLM && <span className="inline-block rounded bg-purple-600 text-white px-1.5 py-0.5 text-[10px] font-bold mr-1.5">LLM</span>}
                 {isFast && <span className="inline-block rounded bg-slate-300 text-slate-700 px-1.5 py-0.5 text-[10px] font-bold mr-1.5">RULES</span>}
                 {isFallback && <span className="inline-block rounded bg-amber-500 text-white px-1.5 py-0.5 text-[10px] font-bold mr-1.5">FALLBACK</span>}
-                <span>{l.message}</span>
+                <span className="leading-relaxed">{l.message}</span>
               </div>
             })}
             {(!state?.log || state.log.length === 0) && <div className="text-slate-400">No agent activity yet — create a simulation and press Start.</div>}
