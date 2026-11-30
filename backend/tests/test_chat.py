@@ -75,6 +75,54 @@ def test_chat_zone_and_fairness_questions_use_live_state():
     assert "0.85" in f["reply"]
 
 
+def test_chat_supplies_question_returns_real_counts():
+    # The user's live bug: this question got the coordinator strategy
+    # sentence back, twice. It must return the real current stock numbers.
+    r = c.post("/simulations", json={"population": 60, "mode": "reliefnet"})
+    sid = r.json()["id"]
+    for _ in range(3):
+        c.post(f"/simulations/{sid}/step")
+    res = c.get(f"/simulations/{sid}/state").json()["metrics"]["resources"]
+    j = c.post("/chat", json={"message": "how much medicine remains? & food & water? right now",
+                              "simulation_id": sid}).json()
+    assert j["live"] is True
+    assert f"medicine {res['medicine']}" in j["reply"]
+    assert f"food {res['food']}" in j["reply"]
+    assert f"water {res['water']}" in j["reply"]
+    assert "sending rescue teams first" not in j["reply"].lower()
+
+
+def test_chat_rescued_question_returns_real_number():
+    r = c.post("/simulations", json={"population": 60, "mode": "reliefnet"})
+    sid = r.json()["id"]
+    for _ in range(3):
+        c.post(f"/simulations/{sid}/step")
+    rescued = c.get(f"/simulations/{sid}/state").json()["metrics"]["rescued"]
+    j = c.post("/chat", json={"message": "How many people have been rescued so far?",
+                              "simulation_id": sid}).json()
+    assert str(rescued) in j["reply"]
+    assert "sending rescue teams first" not in j["reply"].lower()
+
+
+def test_chat_numbers_question_without_sim_says_create_one():
+    from app.chat import live_number_answer
+    ans = live_number_answer("how much medicine is left?", None)
+    assert ans is not None and "no simulation is running yet" in ans.lower()
+
+
+def test_chat_canned_mock_strategy_line_never_leaks(monkeypatch):
+    # Simulate a real provider failing: llm_text falls back to the canned
+    # MockLLM coordinator sentence. chat_reply must detect it (the canned
+    # lines no longer carry a "MockLLM:" prefix) and answer deterministically.
+    import app.chat as chat_mod
+    monkeypatch.setattr(chat_mod, "get_llm", lambda: object())
+    monkeypatch.setattr(chat_mod, "llm_text",
+                        lambda prompt, **kw: "I am sending rescue teams first to the places with the most very sick people.")
+    reply, _ = chat_mod.chat_reply("How do the agents coordinate?", sim=None)
+    assert "sending rescue teams first" not in reply.lower()
+    assert "langgraph" in reply.lower()
+
+
 def test_chat_agents_coordination_question():
     r = c.post("/chat", json={"message": "How do the agents coordinate?"})
     assert r.status_code == 200

@@ -90,19 +90,26 @@ def _clean_text(content, limit=300):
     return text[:limit].rstrip() + ("…" if len(text) > limit else "")
 
 
-def llm_text(prompt, timeout=None):
+def llm_text(prompt, timeout=None, agent_style=True):
     """One LLM call with a hard timeout and graceful rule-based fallback.
 
     Mock/offline mode answers instantly. Real providers run in a worker thread;
     if they exceed `timeout` seconds (default LLM_TIMEOUT_SECONDS, 20s) or raise,
     the deterministic MockLLM message for the same prompt is returned instead and
     a fallback event is recorded (see pop_llm_events) so the UI log can show it.
+
+    agent_style=True (default, used by the coordination agents) appends the
+    one-short-sentence agent instruction. The dashboard CHAT passes
+    agent_style=False: that instruction ("say WHAT you did and WHERE") pushed
+    chat answers toward first-person agent strategy sentences, which is wrong
+    for a chatbot answering questions.
     """
     llm = get_llm()
     if isinstance(llm, MockLLM):
         return llm.invoke(prompt).content
     timeout = LLM_TIMEOUT_SECONDS if timeout is None else timeout
-    prompt = (str(prompt) + "\n\nIMPORTANT — how to reply: Use SUPER SIMPLE everyday English, like "
+    if agent_style:
+        prompt = (str(prompt) + "\n\nIMPORTANT — how to reply: Use SUPER SIMPLE everyday English, like "
               "talking to a 12-year-old. Reply in ONE short sentence, max 20 words. "
               "Never use hard or technical words like: acuity, prioritize, allocate, utilize, "
               "distribute, resource, optimal, essential, requirements, immediate, facility, inventory. "
