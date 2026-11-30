@@ -28,6 +28,7 @@ class Simulation:
     hospitals:list=field(default_factory=list); depots:list=field(default_factory=list); teams:list=field(default_factory=list)
     history:list=field(default_factory=list); log:list=field(default_factory=list); pending_decision:dict|None=None
     rescued_total:int=0; response_times:list=field(default_factory=list); lessons:list=field(default_factory=list)
+    critical_response_times:list=field(default_factory=list); _zone_critical_start:list=field(default_factory=list)
     # Performance design: LLM coordination is expensive, so it runs only on
     # coordination ticks (see coordination_due). Its strategy persists here and
     # is reused by the fast rule path on every other tick.
@@ -37,6 +38,7 @@ class Simulation:
         self.rng=random.Random(self.seed); self.reset()
     def reset(self):
         self.tick=0; self.status="idle"; self.history=[]; self.log=[]; self.pending_decision=None; self.rescued_total=0; self.response_times=[]; self.lessons=[]
+        self.critical_response_times=[]
         self.last_strategy=[]; self.last_coordination_tick=0; self.ticks_since_coordination=0; self.force_coordination=False
         self.flood=[0.05]*len(ZONES)
         self.victims=[]
@@ -44,12 +46,29 @@ class Simulation:
             z=self.rng.choices(range(len(ZONES)),weights=[5,4,3,2,1])[0]
             sev=self.rng.choices([1,2,3,4,5],weights=[30,25,20,15,10])[0]
             self.victims.append(Victim(i,z,ZONES[z]["lat"]+self.rng.uniform(-.02,.02),ZONES[z]["lng"]+self.rng.uniform(-.02,.02),sev,needs_medicine=sev>=4))
+        # How many very sick (severity >= 4) people each zone STARTED with —
+        # the denominator for the critical-fairness score in metrics().
+        self._zone_critical_start=[sum(1 for v in self.victims if v.zone==zi and v.severity>=4) for zi in range(len(ZONES))]
         self.hospitals=[{"name":"Civil Hospital","lat":24.859,"lng":67.008,"capacity":40,"occupied":0},{"name":"Jinnah Hospital","lat":24.87,"lng":67.045,"capacity":50,"occupied":0},{"name":"Abbasi Shaheed","lat":24.955,"lng":67.035,"capacity":35,"occupied":0}]
-        base=int(100*self.resources_scale)
-        self.depots=[{"name":"Central Depot","lat":24.88,"lng":67.02,"food":base,"water":base,"medicine":max(10,base//3)},{"name":"East Depot","lat":24.90,"lng":67.12,"food":base//2,"water":base//2,"medicine":max(5,base//6)}]
+        # Stock scales with the number of people: about 1 food and 1 water
+        # per person, and about 1 medicine kit per 2 people (only very sick
+        # people need medicine). Split between the depots: Central 2/3, East 1/3.
+        rs=self.resources_scale
+        food_total=max(10,round(self.population*rs)); water_total=max(10,round(self.population*rs)); med_total=max(12,round(self.population*0.5*rs))
+        def _split(total): c=(2*total)//3; return c,total-c
+        cf,ef=_split(food_total); cw,ew=_split(water_total); cm,em=_split(med_total)
+        self.depots=[{"name":"Central Depot","lat":24.88,"lng":67.02,"food":cf,"water":cw,"medicine":cm},{"name":"East Depot","lat":24.90,"lng":67.12,"food":ef,"water":ew,"medicine":em}]
         self.teams=[{"id":i,"zone":i%len(ZONES),"busy_until":0,"rescues":0} for i in range(6)]
         self._log("system",f"New simulation started: {self.population} people are waiting in the flood zones. Mode: {self.mode}.")
     def _log(self,agent,msg): self.log.append({"tick":self.tick,"agent":agent,"message":msg})
+    def _take_supply(self,kind):
+        """Take 1 unit of a supply, checking EVERY depot in turn until one
+        with stock is found. (An old version stopped after the first depot,
+        so once that depot was empty the totals froze at the second depot's
+        starting stock — e.g. medicine stuck at 16 forever.)"""
+        for d in self.depots:
+            if d[kind]>0: d[kind]-=1; return True
+        return False
     def zone_stats(self):
         out=[]
         for zi,z in enumerate(ZONES):
@@ -57,9 +76,26 @@ class Simulation:
             rescued=sum(1 for v in vs if v.status in ("rescued","hospitalized"))
             out.append({"zone":z["name"],"population":len(vs),"rescued":rescued,"waiting":sum(1 for v in vs if v.status=="waiting"),"critical":sum(1 for v in vs if v.status=="waiting" and v.severity>=4),"flood_level":round(self.flood[zi],3),"rescued_ratio":round(rescued/len(vs),3) if vs else 0})
         return out
+    def critical_fairness(self):
+        """Jain fairness over how evenly each zone's VERY SICK people have
+        been rescued (critical rescued / critical at start, per zone).
+        The plain rescued-ratio Jain saturates near 1.0 for any roughly
+        proportional rescue order, so it cannot tell the two brains apart;
+        this one can, because FIFO leaves some zones' critical victims
+        behind while severity-first + zone balancing rescues them evenly.
+        The Monitor keeps using the rescued-ratio Jain (unchanged)."""
+        ratios=[]
+        for zi,start in enumerate(self._zone_critical_start):
+            if start<=0: continue
+            got=sum(1 for v in self.victims if v.zone==zi and v.severity>=4 and v.status in ("rescued","hospitalized"))
+            ratios.append(min(1.0,got/start))
+        return jain_fairness(ratios) if ratios else 1.0
     def metrics(self):
         zs=self.zone_stats(); waiting=[v for v in self.victims if v.status=="waiting"]
         return {"tick":self.tick,"rescued":self.rescued_total,"waiting":len(waiting),"critical_waiting":sum(1 for v in waiting if v.severity>=4),
+        "critical_rescued":len(self.critical_response_times),
+        "avg_critical_response_time":round(sum(self.critical_response_times)/len(self.critical_response_times),2) if self.critical_response_times else 0,
+        "critical_fairness_jain":self.critical_fairness(),
         "avg_response_time":round(sum(self.response_times)/len(self.response_times),2) if self.response_times else 0,
         "resources":{"food":sum(d["food"] for d in self.depots),"water":sum(d["water"] for d in self.depots),"medicine":sum(d["medicine"] for d in self.depots)},
         "hospital_occupancy":round(sum(h["occupied"] for h in self.hospitals)/max(1,sum(h["capacity"] for h in self.hospitals)),3),
@@ -76,26 +112,39 @@ class Simulation:
                     if v.zone==zi and v.status=="waiting" and self.rng.random()<0.05: v.severity=min(5,v.severity+1); v.needs_medicine=True
         waiting=[v for v in self.victims if v.status=="waiting"]
         for v in waiting: v.wait_ticks+=1
-        # Scarce medicine conflict -> HITL in reliefnet mode (once, tick>=3, if critical in >=2 zones and medicine low)
-        med=sum(d["medicine"] for d in self.depots); crit_zones={v.zone for v in waiting if v.severity>=5}
+        # Scarce medicine conflict -> HITL in reliefnet mode (once, tick>=3,
+        # medicine low, and people who need that medicine waiting in >=2 zones).
+        # The conflict is about the medicine, so it is measured on the victims
+        # who NEED medicine (needs_medicine: every severity >= 4 victim, plus
+        # victims whose condition worsened while waiting). An older version
+        # required severity >= 5 victims in 2 zones, which almost never fired:
+        # severity-first rescue clears the sickest victims within a tick or
+        # two, so by the time medicine actually ran low none were left waiting.
+        med=sum(d["medicine"] for d in self.depots); crit_zones={v.zone for v in waiting if v.needs_medicine}
         if self.mode=="reliefnet" and self.tick>=3 and len(crit_zones)>=2 and med<15 and not getattr(self,"_hitl_done",False):
             self._hitl_done=True
             self.force_coordination=True  # HITL conflict -> full LLM coordination after the human decision
             self.pending_decision={"id":"dec-1","type":"scarce_medicine","message":"There is very little medicine left, and very sick people are waiting in more than one zone. Approve = give the medicine first to the zone with the most very sick people. Reject = share the medicine fairly between all the zones.","options":["approve_severity_first","reject_fair_distribution"]}
             self.status="paused_decision"; self._log("coordinator","Stopped and waiting: medicine is almost finished, so a human must choose where it goes first."); return self.state()
-        # ordering strategy
+        # ordering strategy — this is the ONLY place the two brains differ:
+        # baseline = true FIFO (arrival/id order, no severity, no zone
+        # balancing); reliefnet = severity first, and within the same
+        # severity the zone that is furthest behind (lowest rescued ratio)
+        # goes first, then whoever has waited longest.
         if self.mode=="baseline": ordered=sorted(waiting,key=lambda v:v.id)
-        else: ordered=sorted(waiting,key=lambda v:(-v.severity, v.wait_ticks*-0.1 if False else 0, -v.wait_ticks))
+        else:
+            ratios={zi:z["rescued_ratio"] for zi,z in enumerate(self.zone_stats())}
+            ordered=sorted(waiting,key=lambda v:(-v.severity, ratios[v.zone], -v.wait_ticks))
         capacity=8  # rescues per tick
         for v in ordered[:capacity]:
             team=min(self.teams,key=lambda t:t["rescues"])
             v.status="rescued"; v.assigned_tick=self.tick; self.rescued_total+=1; self.response_times.append(v.wait_ticks); team["rescues"]+=1; team["zone"]=v.zone
-            # consume supplies
-            for d in self.depots:
-                if d["food"]>0 and v.needs_food: d["food"]-=1
-                if d["water"]>0 and v.needs_water: d["water"]-=1
-                if d["medicine"]>0 and v.needs_medicine: d["medicine"]-=1
-                break
+            if v.severity>=4: self.critical_response_times.append(v.wait_ticks)
+            # consume supplies: every rescued person uses 1 food + 1 water,
+            # and a person who needs medicine also uses 1 medicine kit
+            if v.needs_food: self._take_supply("food")
+            if v.needs_water: self._take_supply("water")
+            if v.needs_medicine: self._take_supply("medicine")
             # hospital for critical
             if v.severity>=4:
                 hs=[h for h in self.hospitals if h["occupied"]<h["capacity"]]

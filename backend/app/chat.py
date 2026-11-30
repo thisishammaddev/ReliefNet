@@ -15,6 +15,7 @@ rule engine answers instead, so the bot stays useful fully offline.
 """
 import re
 from .llm_factory import llm_text, llm_info, get_llm, MockLLM
+from .simulation import fairness_word
 
 STATIC_KNOWLEDGE = """
 PROJECT: ReliefNet is a Multi-Agent Disaster Management System — a university
@@ -37,10 +38,10 @@ only the coordinator-level agents use the LLM.
 AGENTS (LangGraph): Coordinator -> Rescue -> Supply -> Hospital -> Monitor,
 then a Reflection step. The Monitor checks fairness; if Jain's fairness index
 drops below 0.85 the graph RE-PLANS (loops back to the Coordinator, max 2
-cycles). Human-in-the-loop (HITL): when medicine is scarce and critical
-victims (severity >= 5) exist in 2+ zones, the simulation PAUSES and a human
-must Approve (prioritise highest-severity zone) or Reject (distribute fairly)
-on the dashboard before it resumes.
+cycles). Human-in-the-loop (HITL): when medicine is scarce
+(under 15 kits left) and victims who need medicine are waiting in 2+ zones,
+the simulation PAUSES and a human must Approve (prioritise highest-severity
+zone) or Reject (distribute fairly) on the dashboard before it resumes.
 LLM: free providers only — Google Gemini (primary), OpenRouter free models
 (backup), deterministic Mock/rule LLM offline. No paid OpenAI anywhere. Every
 real LLM call has a 20s timeout with a rule-based fallback.
@@ -198,7 +199,7 @@ def rule_answer(message, sim):
         extra = ""
         if sim is not None and sim.pending_decision:
             extra = f" Right now the simulation IS paused for a decision: {sim.pending_decision['message']}"
-        return ("Human-in-the-loop: when medicine is scarce and critical victims exist in 2+ zones, the simulation pauses and the "
+        return ("Human-in-the-loop: when medicine is scarce and victims who need medicine are waiting in 2+ zones, the simulation pauses and the "
                 "dashboard asks a human to Approve (prioritise the highest-severity zone) or Reject (distribute fairly). "
                 "After the decision, a full LLM coordination runs on the next tick." + extra)
 
@@ -235,11 +236,90 @@ def rule_answer(message, sim):
             "on the dashboard and I can also report live tick-by-tick numbers.")
 
 
+_CANNED_MOCK_LINES = None
+
+
+def _canned_mock_lines():
+    """The fixed sentences MockLLM can return. llm_text falls back to one of
+    these when a real provider times out or fails, and the chat prompt (which
+    mentions the Coordinator etc.) routes MockLLM to the coordinator strategy
+    sentence. Chat must never present one of these as an 'answer' — they are
+    agent strategy lines, not chat replies. (The old detection looked for a
+    'MockLLM:' prefix, but the plain-English rewrite removed that prefix from
+    MockLLM's output, so the fallback leaked through as the chat answer —
+    that was the 'chat always replies with the rescue-teams sentence' bug.)"""
+    global _CANNED_MOCK_LINES
+    if _CANNED_MOCK_LINES is None:
+        probes = ["coordinator plan", "rescue plan", "supply plan", "hospital plan", "monitor fairness", "help"]
+        _CANNED_MOCK_LINES = {MockLLM().invoke(p).content.strip() for p in probes}
+    return _CANNED_MOCK_LINES
+
+
+def live_number_answer(message, sim):
+    """Deterministic answers for questions about LIVE numbers — supplies,
+    rescued, waiting, critical, fairness, hospitals, worst zone, tick.
+
+    Answered straight from the simulation's real current state, BEFORE any
+    LLM call, so the numbers are always the true ones and the reply can
+    never be a stored strategy sentence. Returns None when the question is
+    not about live numbers (the LLM / rule path then handles it)."""
+    q = message.lower()
+    wants_supplies = any(w in q for w in ["medicine", "food", "water", "suppl", "stock", "resource", "depot"])
+    wants_critical = "critical" in q or "very sick" in q
+    wants_rescued = "rescu" in q or "saved" in q
+    wants_waiting = "waiting" in q
+    wants_fairness = "fair" in q
+    wants_hospital = "hospital" in q or "bed" in q
+    wants_worst_zone = "worst" in q or ("zone" in q and any(w in q for w in ["most", "need", "bad", "hit"]))
+    wants_tick = "tick" in q
+    if not any([wants_supplies, wants_critical, wants_rescued, wants_waiting,
+                wants_fairness, wants_hospital, wants_worst_zone, wants_tick]):
+        return None
+    if sim is None:
+        return ("No simulation is running yet, so there are no live numbers to report. "
+                "First create one: set the population and flood level on the left panel, press "
+                "'New Simulation', then press Start. After that, ask me again and I will give you the real numbers.")
+    st = sim.state(); m = st["metrics"]; r = m["resources"]
+    if wants_supplies:
+        d = st["depots"]
+        return (f"Right now: medicine {r['medicine']} kits, food {r['food']}, water {r['water']} left. "
+                f"Central Depot has medicine {d[0]['medicine']}, food {d[0]['food']}, water {d[0]['water']}; "
+                f"East Depot has medicine {d[1]['medicine']}, food {d[1]['food']}, water {d[1]['water']}.")
+    if wants_critical:
+        return (f"Right now {m['critical_waiting']} very sick (critical) people are still waiting for help. "
+                f"In total {m['waiting']} people are still waiting, and {m['rescued']} people have been rescued so far.")
+    if wants_rescued:
+        return (f"So far {m['rescued']} people have been rescued. {m['waiting']} people are still waiting, "
+                f"and {m['critical_waiting']} of them are very sick (critical).")
+    if wants_waiting:
+        return (f"Right now {m['waiting']} people are still waiting for help. {m['critical_waiting']} of them are "
+                f"very sick (critical), and {m['rescued']} people have already been rescued.")
+    if wants_fairness:
+        f = m["fairness_jain"]
+        return (f"The fairness score (Jain) is {f} out of 1, so help is being shared in a {fairness_word(f)} way. "
+                f"1 is the best score — it means every zone is getting its fair share of rescues. "
+                f"If the score falls below 0.85, the Checker (Monitor) agent makes the team plan again.")
+    if wants_hospital:
+        total_cap = sum(h["capacity"] for h in st["hospitals"]); total_occ = sum(h["occupied"] for h in st["hospitals"])
+        parts = ", ".join(f"{h['name']} {h['occupied']} of {h['capacity']} beds used" for h in st["hospitals"])
+        return f"Hospital beds right now: {total_occ} of {total_cap} beds are being used. {parts}."
+    if wants_worst_zone:
+        z = _worst_zone(st["zones"])
+        return (f"{z['zone']} needs help most right now: {z['critical']} very sick people and {z['waiting']} people "
+                f"in total are still waiting there, and only {round(z['rescued_ratio'] * 100)}% of its people have been rescued.")
+    return (f"The simulation is at tick {st['tick']} now (status: {st['status']}). "
+            f"So far {m['rescued']} people have been rescued and {m['waiting']} are still waiting.")
+
+
 def chat_reply(message, sim=None, history=None):
     """Build the full context prompt and answer one chat message.
 
-    Real (free) LLM -> llm_text with static + live context injected.
-    Mock/offline, or a canned MockLLM fallback line -> rule_answer()."""
+    Live-number questions -> live_number_answer() from the real state (first).
+    Other questions: real (free) LLM -> llm_text with static + live context
+    injected. Mock/offline, or a canned MockLLM fallback line -> rule_answer()."""
+    num = live_number_answer(message, sim)
+    if num is not None:
+        return num, (live_context(sim)[1] if sim is not None else None)
     live_text, snap = live_context(sim) if sim is not None else (NO_SIM_CONTEXT, None)
     hist_text = ""
     for turn in (history or [])[-6:]:
@@ -250,6 +330,7 @@ def chat_reply(message, sim=None, history=None):
     prompt = (
         "You are the ReliefNet Assistant, a chatbot embedded in the ReliefNet dashboard. "
         "Answer helpfully and concisely — a few short sentences or a short bullet list, no essays. "
+        "Use SUPER SIMPLE everyday English that anyone can understand. "
         "Reply in the same language the user used (if they write Roman Urdu/Hindi mix, reply in that mix; otherwise English). "
         "Use ONLY the facts below; for live numbers use ONLY the live state — never invent numbers.\n\n"
         f"PROJECT KNOWLEDGE:\n{STATIC_KNOWLEDGE}\n\n{live_text}\n"
@@ -259,9 +340,9 @@ def chat_reply(message, sim=None, history=None):
     llm = get_llm()
     if isinstance(llm, MockLLM):
         return rule_answer(message, sim), snap
-    reply = llm_text(prompt)
-    if not reply or reply.startswith("MockLLM:"):
+    reply = llm_text(prompt, agent_style=False)
+    if not reply or reply.startswith("MockLLM:") or reply.strip() in _canned_mock_lines():
         # Real provider timed out / errored and llm_text fell back to a canned
-        # MockLLM line — answer deterministically from context instead.
+        # MockLLM strategy line — answer deterministically from context instead.
         return rule_answer(message, sim), snap
     return reply, snap
