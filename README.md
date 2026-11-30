@@ -40,7 +40,9 @@ Copy `.env.example` to `backend/.env`. Primary: Google Gemini free key (Google A
 `docker compose up --build` (add `--profile postgres` for PostgreSQL).
 
 ## API
-`GET /health` · `POST/GET /simulations` · `POST /simulations/{id}/start|pause|step|steps|reset|approve|reject` · `GET /simulations/{id}/state|metrics|log` · `POST /compare` · `POST /hitl-demo` · `WS /ws/{id}`
+`GET /health` · `POST/GET /simulations` · `POST /simulations/{id}/start|pause|step|steps|reset|approve|reject` · `GET /simulations/{id}/state|metrics|log` · `POST /compare` · `POST /hitl-demo` · `POST /chat` · `WS /ws/{id}`
+
+**ReliefNet Assistant (`POST /chat`):** a context-aware chatbot in the dashboard (floating "Ask ReliefNet" button, bottom-right). It answers from static project knowledge (architecture, agents, metrics, performance story) plus the *live* state of the current simulation (tick, KPIs, per-zone stats, hospital occupancy, latest agent activity, pending HITL decision) injected per message. Free providers only via `llm_factory.llm_text` (Gemini → OpenRouter free → Mock); with no keys, a deterministic context-aware rule engine answers from the same knowledge + live state, so the bot works fully offline.
 
 ## Performance / speed design
 

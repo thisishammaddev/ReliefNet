@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from .simulation import Simulation
 from .llm_factory import llm_info
 from .agents_graph import run_coordination, run_fast_coordination, build_hitl_graph, HAS_LG
+from .chat import chat_reply
 from . import db
 app=FastAPI(title="ReliefNet API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -16,6 +17,8 @@ class CompareReq(BaseModel):
     ticks:int=15; population:int=120; flood_intensity:float=0.35; seed:int=42
 class StepsReq(BaseModel):
     ticks:int=5
+class ChatReq(BaseModel):
+    message:str; simulation_id:str|None=None; history:list=[]
 @app.get("/health")
 def health(): return {"status":"ok","llm":llm_info(),"langgraph":HAS_LG}
 @app.post("/simulations")
@@ -74,6 +77,19 @@ def log(sid:str): return get_sim(sid).log
 def approve(sid:str): return get_sim(sid).approve(True)
 @app.post("/simulations/{sid}/reject")
 def reject(sid:str): return get_sim(sid).approve(False)
+@app.post("/chat")
+def chat(req:ChatReq):
+    """ReliefNet Assistant: context-aware chatbot. Static project knowledge +
+    the LIVE state of the requested simulation (or the most recent one) are
+    injected into the prompt; free LLM providers only (see app/chat.py)."""
+    sim=None; sid=None
+    if req.simulation_id:
+        if req.simulation_id in SIMS: sim=SIMS[req.simulation_id]; sid=req.simulation_id
+    elif SIMS:
+        sid,sim=next(reversed(list(SIMS.items())))
+    reply,snap=chat_reply(req.message, sim=sim, history=req.history)
+    return {"reply":reply,"provider":llm_info(),"simulation_id":sid,"live":snap is not None,
+            "tick":snap["tick"] if snap else None}
 @app.post("/compare")
 def compare(req:CompareReq):
     out={}

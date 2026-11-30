@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MapContainer, TileLayer, CircleMarker, Circle, Popup, Marker } from 'react-leaflet'
 import { divIcon } from 'leaflet'
 import { LineChart, Line, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer, BarChart, Bar } from 'recharts'
+import ChatPanel from './ChatPanel'
 
 const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/$/, '')
 const WS_API = API.replace(/^http/, 'ws')
@@ -366,5 +367,8 @@ export default function App() {
         <ResponsiveContainer width="100%" height={220}><BarChart data={[{ name: 'Baseline', rescued: compare.baseline.final.rescued, fairness: compare.baseline.final.fairness_jain }, { name: 'ReliefNet', rescued: compare.reliefnet.final.rescued, fairness: compare.reliefnet.final.fairness_jain }]}><XAxis dataKey="name" /><YAxis /><Tooltip /><Legend /><Bar dataKey="rescued" fill="#16a34a" /></BarChart></ResponsiveContainer>
         <table className="w-full text-sm mt-2"><thead><tr className="border-b"><th className="text-left py-1">Mode</th><th>Rescued</th><th>Waiting</th><th>Avg response</th><th>Fairness</th></tr></thead><tbody>{['baseline', 'reliefnet'].map(k => <tr key={k} className="border-b last:border-0"><td className="py-1 font-medium">{k === 'reliefnet' ? 'ReliefNet (LLM)' : 'Baseline (FIFO)'}</td><td className="text-center">{compare[k].final.rescued}</td><td className="text-center">{compare[k].final.waiting}</td><td className="text-center">{compare[k].final.avg_response_time}</td><td className="text-center">{compare[k].final.fairness_jain}</td></tr>)}</tbody></table></div>}
     </main>
+
+    {/* ReliefNet Assistant — context-aware chatbot (live simulation state) */}
+    <ChatPanel api={API} sid={sid} tick={state?.tick ?? null} simActive={!!state} health={health} />
   </div>
 }
