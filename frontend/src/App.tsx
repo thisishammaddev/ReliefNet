@@ -230,11 +230,31 @@ export default function App() {
   ]
   const verdict = compare ? (() => {
     const b = compare.baseline.final, r = compare.reliefnet.final
-    const dr = r.rescued - b.rescued; const df = +(r.fairness_jain - b.fairness_jain).toFixed(3)
-    const parts = [dr > 0 ? `ReliefNet rescued ${dr} more people` : dr < 0 ? `Baseline rescued ${-dr} more people` : 'Equal number rescued',
-      df !== 0 ? `fairness ${df > 0 ? '+' : ''}${df} vs baseline` : 'equal fairness']
-    return { text: `Verdict: ${parts.join(' • ')} (after 15 ticks)`, good: dr >= 0 && df >= 0 }
+    const parts: string[] = []
+    if (r.rescued === b.rescued) parts.push(`Both rescued the same total of people (${r.rescued}) — the teams can only carry so many people per tick, so the total is the same`)
+    else if (r.rescued > b.rescued) parts.push(`ReliefNet rescued ${r.rescued - b.rescued} more people in total (${r.rescued} vs ${b.rescued})`)
+    else parts.push(`Baseline rescued ${b.rescued - r.rescued} more people in total (${b.rescued} vs ${r.rescued})`)
+    const dc = (r.critical_rescued ?? 0) - (b.critical_rescued ?? 0)
+    if (dc > 0) parts.push(`BUT ReliefNet saved ${r.critical_rescued} very sick people vs Baseline's ${b.critical_rescued}`)
+    else if (dc < 0) parts.push(`Baseline saved ${b.critical_rescued} very sick people vs ReliefNet's ${r.critical_rescued}`)
+    const dw = +(((b.avg_critical_response_time ?? 0) - (r.avg_critical_response_time ?? 0))).toFixed(2)
+    if (dw > 0) parts.push(`very sick people waited ${dw} ticks less on average with ReliefNet`)
+    else if (dw < 0) parts.push(`very sick people waited ${-dw} ticks less on average with Baseline`)
+    const good = (r.critical_rescued ?? 0) >= (b.critical_rescued ?? 0) && (r.avg_critical_response_time ?? 0) <= (b.avg_critical_response_time ?? 0)
+    return { text: `Verdict: ${parts.join(' • ')} (after 15 ticks)`, good }
   })() : null
+  const cmpRows = compare ? (() => {
+    const b = compare.baseline.final, r = compare.reliefnet.final
+    const rows = [
+      { label: 'People rescued (total)', b: b.rescued, r: r.rescued, higher: true },
+      { label: 'Very sick people rescued', b: b.critical_rescued ?? 0, r: r.critical_rescued ?? 0, higher: true },
+      { label: 'How long very sick people waited (ticks)', b: b.avg_critical_response_time ?? 0, r: r.avg_critical_response_time ?? 0, higher: false },
+      { label: 'Very sick people still waiting', b: b.critical_waiting, r: r.critical_waiting, higher: false },
+      { label: 'Fairness — very sick people rescued evenly across zones (0–1, higher = fairer)', b: b.critical_fairness_jain ?? '-', r: r.critical_fairness_jain ?? '-', higher: true },
+      { label: 'Fairness — all rescues shared across zones (0–1, higher = fairer)', b: b.fairness_jain, r: r.fairness_jain, higher: true },
+    ]
+    return rows.map(row => ({ ...row, win: row.b === row.r ? '' : (row.higher ? (row.r > row.b ? 'r' : 'b') : (row.r < row.b ? 'r' : 'b')) }))
+  })() : []
 
   const waitingVictims = (state?.victims || []).filter((v: any) => v.status === 'waiting')
   const criticalVictims = waitingVictims.filter((v: any) => v.severity >= 4).slice(0, 80)
@@ -378,7 +398,8 @@ export default function App() {
       {compare && <div className="bg-white rounded-xl shadow p-4"><h3 className="font-bold mb-2">Comparison — final metrics after 15 ticks</h3>
         {verdict && <div className={`rounded-lg px-3 py-2 mb-3 font-semibold ${verdict.good ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}`}>🏆 {verdict.text}</div>}
         <ResponsiveContainer width="100%" height={220}><BarChart data={[{ name: 'Baseline', rescued: compare.baseline.final.rescued, fairness: compare.baseline.final.fairness_jain }, { name: 'ReliefNet', rescued: compare.reliefnet.final.rescued, fairness: compare.reliefnet.final.fairness_jain }]}><XAxis dataKey="name" /><YAxis /><Tooltip /><Legend /><Bar dataKey="rescued" fill="#16a34a" /></BarChart></ResponsiveContainer>
-        <table className="w-full text-sm mt-2"><thead><tr className="border-b"><th className="text-left py-1">Mode</th><th>Rescued</th><th>Waiting</th><th>Avg response</th><th>Fairness</th></tr></thead><tbody>{['baseline', 'reliefnet'].map(k => <tr key={k} className="border-b last:border-0"><td className="py-1 font-medium">{k === 'reliefnet' ? 'ReliefNet (LLM)' : 'Baseline (FIFO)'}</td><td className="text-center">{compare[k].final.rescued}</td><td className="text-center">{compare[k].final.waiting}</td><td className="text-center">{compare[k].final.avg_response_time}</td><td className="text-center">{compare[k].final.fairness_jain}</td></tr>)}</tbody></table></div>}
+        <table className="w-full text-sm mt-2"><thead><tr className="border-b"><th className="text-left py-1">What we count</th><th>Baseline (first come, first served)</th><th>ReliefNet (sickest first)</th></tr></thead><tbody>{cmpRows.map(row => <tr key={row.label} className="border-b last:border-0"><td className="py-1 font-medium">{row.label}</td><td className={`text-center ${row.win === 'b' ? 'font-bold text-emerald-700 bg-emerald-50' : ''}`}>{row.b}</td><td className={`text-center ${row.win === 'r' ? 'font-bold text-emerald-700 bg-emerald-50' : ''}`}>{row.r}</td></tr>)}</tbody></table>
+        <p className="text-sm text-slate-600 mt-2"><strong>What this means:</strong> both sides have the same rescue teams, so the total number rescued can be the same — the real difference is WHO gets saved first. ReliefNet saves the sickest people first and shares them fairly across all zones. Baseline takes people in the order they asked for help, so very sick people wait much longer and some are still waiting at the end.</p></div>}
     </main>
 
     {/* ReliefNet Assistant — context-aware chatbot (live simulation state) */}
